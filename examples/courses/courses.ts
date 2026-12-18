@@ -131,8 +131,18 @@ function setupNextShot() {
 
   gameContext.game.autoSelectClub();
   gameContext.playerMenu?.update(gameContext.game.activePlayer);
+  updateGameActions();
   app.sendPlayerUpdate(gameContext.game.activePlayer, gameContext.startPoint.toArray());
 
+}
+
+/** Keep the Undo / Concede menu entries in step with the game state */
+function updateGameActions() {
+  if (!gameContext.game) return;
+  gameContext.mainMenu?.setGameActions({
+    canUndo: gameContext.game.undoSteps > 0,
+    canConcede: !gameContext.game.practiceMode,
+  });
 }
 
 async function setupRenderer() {
@@ -380,6 +390,7 @@ async function setupCourse() {
   });
   gameContext.golfBall.on('shotEnded', (result) => {
     console.log('result', result);
+    updateGameActions();
     if (result.isInWater && !gameContext.setupData?.practiceMode) {
       gameContext.dialogs.hazard?.open();
     }
@@ -441,8 +452,11 @@ async function setupCourse() {
 
   gameContext.shotData = new UIShotData('#shot-data', { units: gameContext.setupData?.units });
   gameContext.rangeFinder = new UIRangeFinder('#top-center', { units: gameContext.setupData?.units });
-  gameContext.mainMenu = new UIMainMenu('#top-left');
+  gameContext.mainMenu = new UIMainMenu('#top-left', { gameActions: true });
   gameContext.mainMenu.on('stats', () => gameContext.stats?.toggle());
+  gameContext.mainMenu.on('undo', () => gameContext.game?.undo());
+  gameContext.mainMenu.on('concede', () => gameContext.game?.concede());
+  updateGameActions();
   
   if (gameContext.setupData?.showLaunchStatus) {
     gameContext.launchMonitor = new UILaunchMonitor('#lm-status');
