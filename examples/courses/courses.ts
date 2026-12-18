@@ -247,6 +247,8 @@ async function setupControls() {
     }
   });
   gameContext.controls.on('rehit', () => gameContext.game?.rehit());
+  gameContext.controls.on('undo', () => gameContext.game?.undo());
+  gameContext.controls.on('concede', () => gameContext.game?.concede());
   gameContext.controls.on('scorecard', () => gameContext.dialogs.scorecard?.toggle());
   gameContext.controls.on('map', () => gameContext.courseMap?.toggleMap());
 }
@@ -428,6 +430,12 @@ async function setupCourse() {
     gameContext.dialogs.hazard?.close();
   });
   gameContext.game.on('drop', () => {
+    gameContext.dialogs.hazard?.close();
+  });
+  gameContext.game.on('undo', () => {
+    gameContext.dialogs.hazard?.close();
+  });
+  gameContext.game.on('concede', () => {
     gameContext.dialogs.hazard?.close();
   });
 

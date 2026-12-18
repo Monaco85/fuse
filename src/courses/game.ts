@@ -20,6 +20,29 @@ const DROP_RAY_HEIGHT = 10;      // cast downward from this height above candida
 const INVALID_DROP_SURFACES = ['plane_river', 'plane_lake', 'water', 'bunker', 'green'];
 // minigolf: ball resting on anything else is returned to the tee
 const MINIGOLF_VALID_SURFACES: readonly CourseColliderType[] = [CourseSurfaceType.Green, CourseSurfaceType.Wall];
+// how many undo steps to keep
+const MAX_UNDO_STEPS = 100;
+
+type PlayerSnapshot = {
+  strokes: number;
+  toPar: number;
+  disabled: boolean;
+  scorecard: Map<string, number>;
+  finishedHoles: Set<string>;
+  start: THREE.Vector3;
+  previousStart?: THREE.Vector3;
+  originalStart?: THREE.Vector3;
+  originalAim?: THREE.Vector3;
+  aim?: THREE.Vector3;
+  pin?: THREE.Vector3;
+}
+
+/** Everything a shot, drop or concede can change, so undo() can put it back */
+type GameSnapshot = {
+  holeIndex: number;
+  playerIndex: number;
+  players: PlayerSnapshot[];
+}
 
 const SCORE_LABELS: Record<string, string> = {
   '-4': 'Condor',
@@ -47,6 +70,8 @@ interface CourseGameEvents {
   drop: () => void;
   mulligan: () => void;
   rehit: () => void;
+  undo: () => void;
+  concede: () => void;
 }
 // export type PlayerStatus = {
 //   player: CoursePlayer;
@@ -70,6 +95,9 @@ export class CourseGame extends EventEmitter<CourseGameEvents> {
   #orderedHoles: Hole[];
   gameMode: OpenGolfSim.SetupData['gameMode'];
   #timeout?: number;
+  #history: GameSnapshot[] = [];
+  // true between beforeShotEnd (score counted) and shotEnded (ball position stored)
+  #shotPending = false;
   // #playerData: Map<string, PlayerState>;
 
   constructor(course: CourseLoader, golfBall: GolfBall, options: CourseGameOptions) {
@@ -178,7 +206,60 @@ export class CourseGame extends EventEmitter<CourseGameEvents> {
     console.log('_onHoleEnded');
   }
 
-  _addStrokes(strokes = 1, endOfHole = false) {
+  /** How many steps undo() can currently take back */
+  get undoSteps() {
+    return this.#history.length;
+  }
+
+  _saveSnapshot() {
+    this.#history.push({
+      holeIndex: this.currentHoleIndex,
+      playerIndex: this.currentPlayerIndex,
+      players: this.players.map(player => ({
+        strokes: player.strokes,
+        toPar: player.toPar,
+        disabled: player.disabled,
+        scorecard: new Map(player.scorecard),
+        finishedHoles: new Set(player.finishedHoles),
+        start: player.start.clone(),
+        previousStart: player.previousStart?.clone(),
+        originalStart: player.originalStart?.clone(),
+        originalAim: player.originalAim?.clone(),
+        aim: player.aim?.clone(),
+        pin: player.pin?.clone(),
+      })),
+    });
+    if (this.#history.length > MAX_UNDO_STEPS) {
+      this.#history.shift();
+    }
+  }
+
+  _restoreSnapshot(snapshot: GameSnapshot) {
+    this.currentHoleIndex = snapshot.holeIndex;
+    this.activeHole = this.#orderedHoles[this.currentHoleIndex];
+    this.currentPlayerIndex = snapshot.playerIndex;
+    this.activePlayer = this.players[this.currentPlayerIndex];
+    snapshot.players.forEach((saved, index) => {
+      const player = this.players[index];
+      if (!player) return;
+      player.strokes = saved.strokes;
+      player.toPar = saved.toPar;
+      player.disabled = saved.disabled;
+      // same Map/Set objects stay in place, the scorecard UI may hold on to them
+      player.scorecard.clear();
+      saved.scorecard.forEach((score, hole) => player.scorecard.set(hole, score));
+      player.finishedHoles.clear();
+      saved.finishedHoles.forEach(hole => player.finishedHoles.add(hole));
+      player.start = saved.start.clone();
+      player.previousStart = saved.previousStart?.clone();
+      player.originalStart = saved.originalStart?.clone();
+      player.originalAim = saved.originalAim?.clone();
+      player.aim = saved.aim?.clone();
+      player.pin = saved.pin?.clone();
+    });
+  }
+
+  _addStrokes(strokes = 1, endOfHole = false, label?: string) {
     this.activePlayer.strokes += strokes;
     const holeKey = `${this.activeHole.number}`;
     const existingHoleScore = this.activePlayer.scorecard.get(holeKey);
@@ -194,7 +275,7 @@ export class CourseGame extends EventEmitter<CourseGameEvents> {
         score: newHoleScore,
         hole: { number: this.activeHole.number, par: this.activeHole.par },
         toPar: scoreParDiff,
-        label: newHoleScore === 1 ? 'Hole in One!' : SCORE_LABELS?.[`${scoreParDiff}`]
+        label: label ?? (newHoleScore === 1 ? 'Hole in One!' : SCORE_LABELS?.[`${scoreParDiff}`])
       });
       this.activePlayer.toPar = this.#orderedHoles.reduce((prev, hole) => {
         const finished = this.activePlayer.hasFinishedHole(hole.number);
@@ -243,10 +324,13 @@ export class CourseGame extends EventEmitter<CourseGameEvents> {
     if (!this.golfBall.physics) {
       throw new Error('GolfBall object not found');
     }
+    this.#shotPending = true;
     if (this.practiceMode) {
       console.log('[game] No score keeping in practice mode...');
       return;
     }
+    // state before this shot, for undo()
+    this._saveSnapshot();
     console.log('[game] Adding a stroke (+1)');
     this._addStrokes(1);
     if (this.golfBall.physics.isHoled) {
@@ -270,6 +354,7 @@ export class CourseGame extends EventEmitter<CourseGameEvents> {
 
   _onShotEnded(details: ShotEndEvent) {
     const { surface, holeNumber, isInWater } = details;
+    this.#shotPending = false;
     if (!this.activePlayer) {
       throw new Error('No player found!');
     }
@@ -441,7 +526,59 @@ export class CourseGame extends EventEmitter<CourseGameEvents> {
     }
     this._addStrokes(-1);
     this.rehit();
+    // the mulligan already took this shot back, so undo() should skip it
+    this.#history.pop();
     this.emit('mulligan');
+  }
+
+  /**
+   * Take back the last shot, drop or concede: score, ball position, player
+   * turn and hole all return to how they were. Can be repeated to step back
+   * further. Returns false if there is nothing to undo.
+   */
+  undo() {
+    if (this.#shotPending) {
+      console.warn('Cannot undo while a shot is being scored');
+      return false;
+    }
+    const snapshot = this.#history.pop();
+    if (!snapshot) {
+      console.warn('Nothing to undo');
+      return false;
+    }
+    this._restoreSnapshot(snapshot);
+    this.golfBall.isShotActive = false;
+    this.emit('undo');
+    this.emit('nextShot', this.activePlayer);
+    return true;
+  }
+
+  /**
+   * Pick up: the active player's next stroke is counted as holed (like a
+   * gimme from anywhere) and the hole ends for them.
+   */
+  concede() {
+    if (this.practiceMode) {
+      console.warn('No score keeping in practice mode, nothing to concede');
+      return false;
+    }
+    if (this.#shotPending) {
+      console.warn('Cannot concede while a shot is being scored');
+      return false;
+    }
+    if (this.activePlayer.hasFinishedHole(this.activeHole.number)) {
+      console.warn('Player has already finished this hole');
+      return false;
+    }
+    this._saveSnapshot();
+    this._addStrokes(1, true, 'Conceded');
+    this.activePlayer.disabled = true;
+    this.golfBall.isShotActive = false;
+    this._nextPlayer();
+    this.updateAimPoint(this.activePlayer.start);
+    this.emit('concede');
+    this.emit('nextShot', this.activePlayer);
+    return true;
   }
 
   drop() {
@@ -453,6 +590,7 @@ export class CourseGame extends EventEmitter<CourseGameEvents> {
       return;
     }
 
+    this._saveSnapshot();
     const dropPoint = this._findDropPoint(ballPos, pin, prev);
     if (dropPoint) {
       this.activePlayer.start.copy(dropPoint);
