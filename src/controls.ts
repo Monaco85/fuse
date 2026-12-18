@@ -10,6 +10,8 @@ interface CourseKeyboardControlEvents {
   club: (direction: number) => void;
   mulligan: () => void;
   rehit: () => void;
+  undo: () => void;
+  concede: () => void;
   fullscreen: () => void;
   aim: (aimKeys: AimKeys) => void;
   map: () => void;
@@ -150,6 +152,14 @@ export class CourseKeyboardControls extends EventEmitter<CourseKeyboardControlEv
           break;
         case 'KeyR':
           this.emit('rehit');
+          handled = true;
+          break;
+        case 'KeyU':
+          this.emit('undo');
+          handled = true;
+          break;
+        case 'KeyG':
+          this.emit('concede');
           handled = true;
           break;
         case 'KeyF':
