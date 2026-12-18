@@ -32,7 +32,7 @@ export type CourseSurfaceProperties = {
   /** How bouncy the ground is. Higher = taller hops. Lower = ball stays down. */
   restitution: number,
 
-  /** How fast a rolling ball slows down. Higher = shorter rollout. Ignored on the Green (stimpLevel controls green roll instead). */
+  /** How fast a rolling ball slows down. Higher = shorter rollout. Ignored on the Green (stimpLevel controls green roll instead), and on the Fairway when SetupData.fairwayStimp is set. */
   rollResistance: number,
 
   /** The ball is considered stopped below this speed (m/s) and the shot ends. Raise it if balls creep forever on slight slopes. */

@@ -18,6 +18,25 @@ const SPEED_BRAKING_SCALE = 0.3;
 // gravity to restart it before the shot ends anyway (guards against creep
 // and against oscillating in a valley between steep faces)
 const MAX_SLOPE_RESTART_FRAMES = 90; // 1.5 s at 60 Hz
+// Off the green a rolling ball brakes by `resistance × g` plus a speed-
+// proportional damping of `resistance × ROLL_DAMPING × v`
+const ROLL_DAMPING = 8.0;
+
+/**
+ * Off-green roll resistance that gives a stimp rating of `stimpFeet`.
+ * The damping slows the ball but not its spin, so the slip correction hands
+ * 2/7 of it back: a rolling ball effectively feels
+ * dv/dt = -r·(g + 5/7·ROLL_DAMPING·v). The rollout from the stimp release
+ * speed is then K / r, where K only depends on g and the damping, so
+ * r = K / rollout. The surfaces.ts default fairway (0.10) is about stimp 3.4.
+ */
+export function rollResistanceForStimp(stimpFeet: number): number {
+  const v0 = STIMP_RELEASE_SPEED;
+  const g = GRAVITY;
+  const k = ROLL_DAMPING * (5 / 7);
+  const rolloutAtUnitResistance = (v0 - (g / k) * Math.log(1 + (k * v0) / g)) / k;
+  return rolloutAtUnitResistance / UnitConversions.feetToMeters(stimpFeet);
+}
 
 // A rise in ground height bigger than this within one step is a wall, not a slope
 const WALL_STEP_HEIGHT = 0.05; // m
@@ -66,6 +85,11 @@ export class BallPhysics extends EventEmitter<BallPhysicsEvents> {
   sideSpinDecayRate = 0.95;
   gripStrength = 2.8;
   stimpLevel = 8;   // green speed, feet of rollout from 1.83 m/s release
+  /** Fairway speed in stimp feet. Undefined = use the fairway's rollResistance from surfaces.ts. */
+  fairwayStimp?: number;
+  #fairwayRollResistance?: number;
+  /** Fairway bounce as a multiplier on its restitution: 1 = default, below 1 = softer (ball lands deader), above 1 = firmer (ball hops and runs). */
+  fairwayFirmness = 1;
 
   // State flags
   isPutt = false;
@@ -132,7 +156,9 @@ export class BallPhysics extends EventEmitter<BallPhysicsEvents> {
     mesh: THREE.Object3D,
     radius = 0.021335,
     terrainMeshes: THREE.Mesh[] = [],
-    stimpLevel?: number
+    stimpLevel?: number,
+    fairwayStimp?: number,
+    fairwayFirmness?: number
   ) {
     super();
     this.mesh = mesh;
@@ -141,7 +167,9 @@ export class BallPhysics extends EventEmitter<BallPhysicsEvents> {
       console.log(`Using STIMP level of ${stimpLevel}`);
       this.stimpLevel = stimpLevel;
     }
-    
+    this.setFairwayStimp(fairwayStimp);
+    this.setFairwayFirmness(fairwayFirmness);
+
     // Ball constants
     this.ballRadius = radius ?? 0.021335;
     // this.ballMass = 0.04593;
@@ -150,6 +178,28 @@ export class BallPhysics extends EventEmitter<BallPhysicsEvents> {
     this.buildTerrainMap(terrainMeshes);
     // Start frozen
     this.freeze();
+  }
+
+  /** Set the fairway speed in stimp feet. Pass undefined (or 0) to use the default from surfaces.ts. */
+  setFairwayStimp(fairwayStimp?: number) {
+    if (fairwayStimp && Number.isFinite(fairwayStimp) && fairwayStimp > 0) {
+      console.log(`Using fairway STIMP level of ${fairwayStimp}`);
+      this.fairwayStimp = fairwayStimp;
+      this.#fairwayRollResistance = rollResistanceForStimp(fairwayStimp);
+    } else {
+      this.fairwayStimp = undefined;
+      this.#fairwayRollResistance = undefined;
+    }
+  }
+
+  /** Set the fairway firmness (restitution multiplier, clamped to 0.25–1.5). Pass undefined (or 0) for the default of 1. */
+  setFairwayFirmness(fairwayFirmness?: number) {
+    if (fairwayFirmness && Number.isFinite(fairwayFirmness) && fairwayFirmness > 0) {
+      this.fairwayFirmness = THREE.MathUtils.clamp(fairwayFirmness, 0.25, 1.5);
+      console.log(`Using fairway firmness of ${this.fairwayFirmness}`);
+    } else {
+      this.fairwayFirmness = 1;
+    }
   }
 
   reset(position: THREE.Vector3, holePosition?: THREE.Vector3) {
@@ -665,7 +715,10 @@ export class BallPhysics extends EventEmitter<BallPhysicsEvents> {
       if (impactVelAlongNormal > 0.5) {
         const descentAngle = Math.abs(vel.y) / speed;
 
-        const restitutionRaw = this.currentSurface?.restitution ?? 0.25;
+        let restitutionRaw = this.currentSurface?.restitution ?? 0.25;
+        if (this.currentSurface?.type === CourseSurfaceType.Fairway) {
+          restitutionRaw *= this.fairwayFirmness;
+        }
         // Steep descent means more energy is absorbed by the turf
         const descentRestitution = THREE.MathUtils.lerp(1.0, 0.8, descentAngle);
 
@@ -746,6 +799,9 @@ export class BallPhysics extends EventEmitter<BallPhysicsEvents> {
 
         // Rolling resistance
         let resistance = this.currentSurface?.rollResistance ?? CourseSurfaces.base.rollResistance;
+        if (this.currentSurface?.type === CourseSurfaceType.Fairway && this.#fairwayRollResistance !== undefined) {
+          resistance = this.#fairwayRollResistance;
+        }
         // const horizontalSpeedThreshold = this.currentSurface?.rollResistanceSpeedThreshold ?? CourseSurfaces.base.rollResistanceSpeedThreshold;
         const horizontalSpeed = vel.length();
         const normalForce = normal.y; // cos(θ): 1.0 on flat, less on slopes
@@ -784,7 +840,7 @@ export class BallPhysics extends EventEmitter<BallPhysicsEvents> {
         }
 
         if (!useStimpLevel) {
-          const dampingFactor = Math.exp(-resistance * 8.0 * normalForce * dt);
+          const dampingFactor = Math.exp(-resistance * ROLL_DAMPING * normalForce * dt);
           vel.multiplyScalar(dampingFactor);
         }          
         // Hard cutoff — anything below this is just numerical noise

@@ -101,7 +101,7 @@ export class GolfBall extends EventEmitter<GolfBallEvents> {
     this.#scene.add(this.object);
 
     // Create physics once — reused across all shots
-    this.physics = new BallPhysics(this.object, this.radius, this.groundMeshes, options.setupData?.stimpLevel);
+    this.physics = new BallPhysics(this.object, this.radius, this.groundMeshes, options.setupData?.stimpLevel, options.setupData?.fairwayStimp, options.setupData?.fairwayFirmness);
     this.physics.on('shotEnded', event => this._onShotEnded(event));
     this.physics.on('holedOut', () => this.emit('holedOut'));
     this.physics.on('landed', (v) => this.emit('landed', v));

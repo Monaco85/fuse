@@ -67,6 +67,10 @@ declare global {
       cameraOffset?: number;
       qualityLevel?: number;
       stimpLevel?: number;
+      /** Fairway speed in stimp feet (rollout from 1.83 m/s). Omit for the default fairway (about 3.4). */
+      fairwayStimp?: number;
+      /** Fairway bounce as a multiplier on its restitution, 0.25–1.5. 1 or omitted = default, lower = softer, higher = firmer. */
+      fairwayFirmness?: number;
       gimmeDistances?: number[];
       backend: 'webgl' | 'webgpu';
       showLaunchStatus?: boolean;

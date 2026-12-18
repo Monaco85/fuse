@@ -519,6 +519,18 @@ function preLoad() {
     console.log(`setting stimp: ${stimpValue}`);
     if (gameContext.setupData && stimpValue) gameContext.setupData.stimpLevel = stimpValue;
   }
+  const fairwayStimpParam = params.get('fairwayStimp');
+  if (fairwayStimpParam) {
+    const fairwayStimpValue = Math.max(Math.min(parseFloat(fairwayStimpParam), 12), 1);
+    console.log(`setting fairway stimp: ${fairwayStimpValue}`);
+    if (gameContext.setupData && fairwayStimpValue) gameContext.setupData.fairwayStimp = fairwayStimpValue;
+  }
+  const fairwayFirmnessParam = params.get('fairwayFirmness');
+  if (fairwayFirmnessParam) {
+    const fairwayFirmnessValue = Math.max(Math.min(parseFloat(fairwayFirmnessParam), 1.5), 0.25);
+    console.log(`setting fairway firmness: ${fairwayFirmnessValue}`);
+    if (gameContext.setupData && fairwayFirmnessValue) gameContext.setupData.fairwayFirmness = fairwayFirmnessValue;
+  }
   const puttingParam = params.get('putting');
   if (puttingParam) {
     const puttingEnabled = puttingParam === '1' || puttingParam === 'true';
